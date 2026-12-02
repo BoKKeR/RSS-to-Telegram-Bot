@@ -200,7 +200,7 @@ describe("RssService", () => {
         chat_id: rss.chat_id
       });
       expect(axios.get).toBeCalledTimes(1);
-      expect(axios.get).toBeCalledWith(rss.link);
+      expect(axios.get).toBeCalledWith(rss.link, {});
       expect(importQueue.add).not.toBeCalledWith(rss.last);
 
       expect(service.updateFeed).toBeCalledWith({
@@ -230,7 +230,7 @@ describe("RssService", () => {
       // @ts-ignore
       await service.processFeedJob(rss);
       expect(importQueue.add).toBeCalledTimes(5);
-      expect(axios.get).toBeCalledWith(rss.link);
+      expect(axios.get).toBeCalledWith(rss.link, {});
 
       expect(service.updateFeed).toBeCalledWith({
         where: { id: rss.id },
@@ -258,7 +258,7 @@ describe("RssService", () => {
       // @ts-ignore
       await service.processFeedJob(rss);
 
-      expect(axios.get).toBeCalledWith(rss.link);
+      expect(axios.get).toBeCalledWith(rss.link, {});
       expect(service.updateFeed).toBeCalledTimes(0);
     });
 
@@ -285,7 +285,7 @@ describe("RssService", () => {
       await service.processFeedJob(rss);
 
       expect(importQueue.add).toBeCalledTimes(6);
-      expect(axios.get).toBeCalledWith(rss.link);
+      expect(axios.get).toBeCalledWith(rss.link, {});
 
       expect(service.updateFeed).toBeCalledWith({
         where: { id: rss.id },
