@@ -1,7 +1,7 @@
 import { Injectable, NotFoundException, OnModuleInit } from "@nestjs/common";
 import { PrismaService } from "../prisma.service";
 import { rss, Prisma } from "@prisma/client";
-import { chatid, delay } from "../util/config";
+import { chatid, delay, feedIntervalMinutes } from "../util/config";
 import Parser from "rss-parser";
 import { getFeedData } from "../util/axios";
 import { TelegramService } from "../telegram/telegram.service";
@@ -13,6 +13,7 @@ import constants from "src/util/constants";
 import { StatisticService } from "src/statistic/statistic.service";
 import { getLogger } from "src/winston";
 import { DateTime } from "luxon";
+import { DisabledReason } from "./rss.events";
 
 const winston = getLogger();
 
@@ -38,7 +39,7 @@ export class RssService implements OnModuleInit {
     await this.messagesQueue.resume();
   }
 
-  every = 300000;
+  every = feedIntervalMinutes * 60 * 1000;
 
   getJobId = (feed: rss) => {
     return `feed=${feed.id}&chat_id=${feed.chat_id}`;
@@ -46,6 +47,17 @@ export class RssService implements OnModuleInit {
 
   async syncRepeatableJobs() {
     let repeatableJobs = await this.repeatableFeedQueue.getRepeatableJobs();
+
+    for (const job of repeatableJobs) {
+      // interval changed (FEED_INTERVAL_MINUTES), reschedule with the new one
+      if (Number(job.every) !== this.every) {
+        this.logger.debug("Removed outdated interval " + job.key);
+        await this.repeatableFeedQueue.removeRepeatableByKey(job.key);
+      }
+    }
+    repeatableJobs = (
+      await this.repeatableFeedQueue.getRepeatableJobs()
+    ).filter((job) => job.name === "feed");
 
     const feeds = await this.feeds({ where: { disabled: false } });
 
@@ -81,6 +93,17 @@ export class RssService implements OnModuleInit {
         await this.addRepeatableFeedJob(wantedFeed);
       }
     }
+
+    await this.repeatableFeedQueue.add(
+      "recover",
+      {},
+      {
+        jobId: "recover",
+        repeat: { every: this.every },
+        removeOnComplete: true,
+        removeOnFail: true
+      }
+    );
   }
 
   async addRepeatableFeedJob(rss: rss) {
@@ -168,10 +191,17 @@ export class RssService implements OnModuleInit {
     });
   }
 
-  async disableAllFeeds(dto: { chatId: number; disable: boolean }) {
+  async disableAllFeeds(dto: {
+    chatId: number;
+    disable: boolean;
+    reason?: DisabledReason;
+  }) {
     await this.prisma.rss.updateMany({
       where: { chat_id: dto.chatId },
-      data: { disabled: dto.disable }
+      data: {
+        disabled: dto.disable,
+        disabled_reason: dto.disable ? dto.reason ?? null : null
+      }
     });
 
     const activeJobs = await this.messagesQueue.getJobs(["waiting", "delayed"]);
@@ -184,10 +214,19 @@ export class RssService implements OnModuleInit {
     await this.syncRepeatableJobs();
   }
 
-  async disableFeed(dto: { name: string; disable: boolean; chatId: number }) {
+  async disableFeed(dto: {
+    name: string;
+    disable: boolean;
+    chatId: number;
+    reason?: DisabledReason;
+  }) {
     await this.prisma.rss.updateMany({
       where: { name: dto.name, chat_id: dto.chatId },
-      data: { disabled: dto.disable, failures: JSON.stringify([]) }
+      data: {
+        disabled: dto.disable,
+        disabled_reason: dto.disable ? dto.reason ?? null : null,
+        failures: JSON.stringify([])
+      }
     });
     await this.syncRepeatableJobs();
   }
@@ -206,6 +245,14 @@ export class RssService implements OnModuleInit {
           where: { id: rss.id }
         })
       )[0];
+
+      // only consecutive failures should disable a feed
+      if (rss.failures && rss.failures !== "[]") {
+        await this.updateFeed({
+          where: { id: rss.id },
+          data: { failures: JSON.stringify([]) }
+        });
+      }
 
       const feedItems = feed.items;
 
@@ -315,7 +362,8 @@ export class RssService implements OnModuleInit {
         await this.disableFeed({
           chatId: rss.chat_id,
           name: rss.name,
-          disable: true
+          disable: true,
+          reason: "failures"
         });
         await this.telegramService.sendRss(
           rss.chat_id,
@@ -329,6 +377,50 @@ export class RssService implements OnModuleInit {
       }
     } catch (error) {
       winston.error(error, { labels: { chat_id: rss.chat_id } });
+    }
+  }
+
+  // re-enable feeds that were auto-disabled for failures once they work again
+  async recoverFailedFeeds() {
+    const failedFeeds = await this.feeds({
+      where: { disabled: true, disabled_reason: "failures" }
+    });
+    let recovered = 0;
+
+    for (const rss of failedFeeds) {
+      try {
+        const feedReq = await getFeedData(rss.link);
+        // @ts-ignore
+        const feed = await parser.parseString(feedReq);
+        const lastItem = feed.items[0];
+        if (!lastItem?.link) continue;
+
+        // start from the newest item so the chat isn't flooded with the backlog
+        await this.updateFeed({
+          where: { id: rss.id },
+          data: {
+            disabled: false,
+            disabled_reason: null,
+            failures: JSON.stringify([]),
+            last: lastItem.link
+          }
+        });
+        recovered++;
+        await this.telegramService.sendRss(
+          rss.chat_id,
+          `Feed is working again, re-enabled: ${rss.name}`
+        );
+      } catch (error) {
+        winston.debug(`still failing: ${rss.name} ${error?.message}`, {
+          labels: { chat_id: rss.chat_id }
+        });
+      }
+    }
+
+    if (recovered) {
+      await this.telegramService.sendAdminMessage(
+        `Re-enabled ${recovered}/${failedFeeds.length} failed feeds`
+      );
     }
   }
 

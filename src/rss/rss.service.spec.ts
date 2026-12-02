@@ -163,6 +163,7 @@ describe("RssService", () => {
     statisticService = module.get<StatisticService>(StatisticService);
 
     service.migrateToMultiChat = jest.fn();
+    service.syncRepeatableJobs = jest.fn();
     jest.clearAllMocks();
   });
 
@@ -174,6 +175,7 @@ describe("RssService", () => {
         link: "idk",
         name: "test",
         disabled: false,
+        disabled_reason: null,
         last: "https://www.reddit.com/r/funny/3/",
         failures: "[]"
       };
@@ -289,6 +291,94 @@ describe("RssService", () => {
         where: { id: rss.id },
         data: { last: mockFeed.items[0].link }
       });
+    });
+
+    it("successful fetch resets previous failures", async () => {
+      const rss = {
+        id: 1,
+        link: "idk",
+        name: "test",
+        last: "https://www.reddit.com/r/funny/6/",
+        failures: '[{"2026-11-24 18:17:05":"read ECONNRESET"}]'
+      };
+
+      prisma.rss.findMany = jest.fn().mockReturnValue([rss]);
+      prisma.rss.update = jest.fn();
+
+      // @ts-ignore
+      axios.get.mockResolvedValue(rss);
+      jest.spyOn(service, "updateFeed");
+
+      // @ts-ignore
+      await service.processFeedJob(rss);
+
+      expect(service.updateFeed).toBeCalledWith({
+        where: { id: rss.id },
+        data: { failures: "[]" }
+      });
+    });
+  });
+
+  describe("recoverFailedFeeds", () => {
+    it("re-enables a working feed from its newest item", async () => {
+      const rss = {
+        id: 7,
+        chat_id: -123,
+        link: "idk",
+        name: "test",
+        disabled: true,
+        disabled_reason: "failures",
+        last: "https://www.reddit.com/r/funny/1/",
+        failures: "[]"
+      };
+      const mockFeed = await new Parser().parseString("");
+
+      prisma.rss.findMany = jest.fn().mockReturnValue([rss]);
+      prisma.rss.update = jest.fn();
+      // @ts-ignore
+      axios.get.mockResolvedValue("<rss/>");
+      telegramService.sendAdminMessage = jest.fn();
+      jest.spyOn(service, "updateFeed");
+
+      await service.recoverFailedFeeds();
+
+      expect(prisma.rss.findMany).toBeCalledWith(
+        expect.objectContaining({
+          where: { disabled: true, disabled_reason: "failures" }
+        })
+      );
+      expect(service.updateFeed).toBeCalledWith({
+        where: { id: rss.id },
+        data: {
+          disabled: false,
+          disabled_reason: null,
+          failures: "[]",
+          last: mockFeed.items[0].link
+        }
+      });
+      expect(telegramService.sendRss).toBeCalledWith(
+        rss.chat_id,
+        "Feed is working again, re-enabled: test"
+      );
+      expect(telegramService.sendAdminMessage).toBeCalledTimes(1);
+    });
+
+    it("leaves a still failing feed disabled", async () => {
+      prisma.rss.findMany = jest
+        .fn()
+        .mockReturnValue([{ id: 7, chat_id: -123, link: "idk", name: "x" }]);
+      // @ts-ignore
+      axios.get.mockRejectedValue(
+        new Error("Request failed with status code 504")
+      );
+      telegramService.sendAdminMessage = jest.fn();
+      jest.spyOn(service, "updateFeed");
+
+      await service.recoverFailedFeeds();
+
+      expect(service.updateFeed).not.toBeCalled();
+      expect(telegramService.sendRss).not.toBeCalled();
+      expect(telegramService.sendAdminMessage).not.toBeCalled();
     });
   });
 });
