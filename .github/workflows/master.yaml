@@ -18,7 +18,8 @@ jobs:
       - run: |
           git config --global user.email "bokker11@hotmail.com"
           git config --global user.name "Norbert Takács"
-      - run: npm install
+      # carbon-now-cli postinstall (playwright --with-deps) breaks on newer runners
+      - run: npm install --ignore-scripts
       # - run: npm test
       - run: node node_modules/.bin/release-it --ci
 
