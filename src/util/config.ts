@@ -19,3 +19,6 @@ export const packageVersion = version ? version : "not_found";
 export const feedIntervalMinutes = parseInt(process.env.FEED_INTERVAL_MINUTES)
   ? parseInt(process.env.FEED_INTERVAL_MINUTES)
   : 1440;
+
+// optional proxy for fetching feeds, e.g. http://user:pass@host:port or socks5://host:port
+export const feedProxyUrl = process.env.FEED_PROXY_URL;
