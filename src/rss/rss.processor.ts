@@ -47,6 +47,18 @@ export class RssProcessor {
     }
   }
 
+  @Process("recover")
+  async processRecover(job: Job, done: DoneCallback) {
+    winston.debug(`@RecoverProcess id:${job.id}`);
+
+    try {
+      await this.rssService.recoverFailedFeeds();
+    } catch (error) {
+      winston.error(error);
+    }
+    done();
+  }
+
   @OnQueueFailed()
   async failedProcess(
     job: Job<{ message: string; chatId: number }>,

@@ -6,6 +6,14 @@ import { InjectEventEmitter } from "nest-emitter";
 import { EventEmitterType } from "../events";
 import mdLoader from "../util/mdLoader";
 
+// 400 errors meaning the bot can't post to the chat anymore
+const UNREACHABLE_CHAT_ERRORS = [
+  "Bad Request: chat not found",
+  "Bad Request: TOPIC_CLOSED",
+  "Bad Request: CHAT_WRITE_FORBIDDEN",
+  "Bad Request: not enough rights to send text messages to the chat"
+];
+
 @Injectable()
 export class TelegramService {
   constructor(
@@ -33,19 +41,20 @@ export class TelegramService {
     try {
       await this.bot.telegram.sendMessage(chatId, link);
     } catch (error) {
-      if (error.response.error_code === 429) {
+      if (error.response?.error_code === 429) {
         throw error;
       }
       if (
-        error.response.error_code === 403 ||
-        error.response.description === "Bad Request: chat not found"
+        error.response?.error_code === 403 ||
+        UNREACHABLE_CHAT_ERRORS.includes(error.response?.description)
       ) {
         this.eventEmitter.emit("disableAllFeeds", {
           chatId: chatId,
-          disable: true
+          disable: true,
+          reason: "chat"
         });
         return await this.sendAdminMessage("Disabling all feeds for " + chatId);
-      } else if (error.response.parameters?.migrate_to_chat_id) {
+      } else if (error.response?.parameters?.migrate_to_chat_id) {
         const newChatId = error.response.parameters.migrate_to_chat_id;
         this.eventEmitter.emit("migrateChat", {
           chatId: chatId,
